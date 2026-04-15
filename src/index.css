@@ -1,0 +1,612 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ============================================
+   Design System CSS Variables
+   ============================================ */
+
+:root {
+  /* Primary - Sky Blue */
+  --color-primary-50: #f0f9ff;
+  --color-primary-100: #e0f2fe;
+  --color-primary-200: #bae6fd;
+  --color-primary-300: #7dd3fc;
+  --color-primary-400: #38bdf8;
+  --color-primary-500: #0ea5e9;
+  --color-primary-600: #0284c7;
+  
+  /* Surface - Cream */
+  --color-surface-50: #fffbf5;
+  --color-surface-100: #fef7ed;
+  --color-surface-200: #feecd6;
+  
+  /* Semantic */
+  --color-success: #22c55e;
+  --color-warning: #f59e0b;
+  --color-error: #ef4444;
+  --color-info: #3b82f6;
+  
+  /* Layout */
+  --header-height: 48px;
+  --sidebar-width: 240px;
+  --sidebar-collapsed-width: 60px;
+  
+  /* Spacing */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  
+  /* Border radius */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
+  --radius-xl: 20px;
+  --radius-2xl: 24px;
+  
+  /* Shadows */
+  --shadow-soft: 0 8px 30px rgba(0, 0, 0, 0.08);
+  --shadow-soft-lg: 0 12px 40px rgba(0, 0, 0, 0.1);
+  
+  /* Transitions */
+  --transition-fast: 150ms;
+  --transition-normal: 200ms;
+  --transition-slow: 300ms;
+}
+
+.dark {
+  --color-surface-50: #0f172a;
+  --color-surface-100: #1e293b;
+  --color-surface-200: #334155;
+  --shadow-soft: 0 8px 30px rgba(0, 0, 0, 0.25);
+  --shadow-soft-lg: 0 12px 40px rgba(0, 0, 0, 0.35);
+}
+
+/* ============================================
+   Base Styles
+   ============================================ */
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  -webkit-font-smoothing: antialiased;
+  background: var(--color-surface-50);
+}
+
+html {
+  color-scheme: light;
+}
+
+html.dark {
+  color-scheme: dark;
+}
+
+/* ============================================
+   Typography
+   ============================================ */
+
+.font-display {
+  font-family: 'Nunito', system-ui, sans-serif;
+}
+
+/* ============================================
+   Custom Scrollbar
+   ============================================ */
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #e2e8f0;
+  border-radius: 99px;
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: #334155;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #cbd5e1;
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: #475569;
+}
+
+/* ============================================
+   Markdown / Prose Styles
+   ============================================ */
+
+.prose pre {
+  @apply bg-slate-100 dark:bg-slate-800/80 rounded-lg p-4 overflow-x-auto text-sm my-3;
+}
+
+.prose code:not(pre code) {
+  @apply bg-slate-100 dark:bg-slate-700 px-1.5 py-0.5 rounded-md text-sm font-mono text-slate-700 dark:text-slate-200;
+}
+
+.prose p {
+  @apply mb-2 last:mb-0;
+}
+
+.prose ul, .prose ol {
+  @apply pl-5 mb-2;
+}
+
+.prose li {
+  @apply mb-1;
+}
+
+.prose h1, .prose h2, .prose h3 {
+  @apply font-semibold mb-2 mt-4 first:mt-0;
+}
+
+.prose blockquote {
+  @apply border-l-4 border-primary-300 dark:border-primary-600 pl-4 italic text-slate-600 dark:text-slate-400;
+}
+
+.prose a {
+  @apply text-primary-500 hover:underline;
+}
+
+/* ============================================
+   Titlebar / Window Controls
+   ============================================ */
+
+.titlebar-drag {
+  -webkit-app-region: drag;
+}
+
+.titlebar-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* ============================================
+   Glass Effects
+   ============================================ */
+
+.glass {
+  background: rgba(255, 255, 255, 0.85);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+}
+
+.dark .glass {
+  background: rgba(15, 23, 42, 0.85);
+}
+
+.glass-subtle {
+  background: rgba(255, 255, 255, 0.6);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.dark .glass-subtle {
+  background: rgba(15, 23, 42, 0.6);
+}
+
+/* Legacy support - keep for backwards compat */
+.glass-light {
+  background: rgba(255, 255, 255, 0.85);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+}
+
+.dark .glass-light {
+  background: rgba(15, 23, 42, 0.85);
+}
+
+.input-glass {
+  background: rgba(255, 255, 255, 0.9);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: var(--shadow-soft);
+}
+
+.dark .input-glass {
+  background: rgba(15, 23, 42, 0.9);
+}
+
+/* ============================================
+   Button Utilities
+   ============================================ */
+
+.btn-primary {
+  @apply bg-primary-400 hover:bg-primary-500 active:bg-primary-600 text-white font-medium rounded-md transition-all duration-150;
+}
+
+.btn-primary:hover {
+  transform: scale(1.02);
+}
+
+.btn-primary:active {
+  transform: scale(0.98);
+}
+
+.btn-secondary {
+  @apply bg-white dark:bg-dark-surface border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium rounded-md transition-all duration-150;
+}
+
+.btn-ghost {
+  @apply text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors duration-150;
+}
+
+/* ============================================
+   Input Utilities
+   ============================================ */
+
+.input-base {
+  @apply w-full px-3 py-2.5 bg-white dark:bg-dark-surface border border-slate-200 dark:border-slate-700 rounded-md outline-none focus:border-primary-400 dark:focus:border-primary-500 focus:ring-2 focus:ring-primary-400/10 text-slate-800 dark:text-slate-200 transition-all duration-150;
+}
+
+/* ============================================
+   Message Bubble Styles
+   ============================================ */
+
+.message-bubble-user {
+  @apply bg-primary-400 text-white rounded-2xl rounded-br-sm px-4 py-3 max-w-[70%] ml-auto;
+}
+
+.message-bubble-assistant {
+  @apply bg-surface-100 dark:bg-dark-surface text-slate-800 dark:text-slate-200 rounded-2xl rounded-bl-sm px-4 py-3;
+}
+
+/* ============================================
+   Animations
+   ============================================ */
+
+@keyframes thinking-bounce {
+  0%, 80%, 100% { transform: translateY(0); }
+  40% { transform: translateY(-6px); }
+}
+
+.thinking-dot {
+  animation: thinking-bounce 1.2s infinite ease-in-out;
+}
+
+.thinking-dot:nth-child(2) { animation-delay: 0.15s; }
+.thinking-dot:nth-child(3) { animation-delay: 0.3s; }
+
+/* Slide transitions */
+.slide-enter {
+  opacity: 0;
+  transform: translateY(10px);
+}
+
+.slide-enter-active {
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 300ms ease-out, transform 300ms ease-out;
+}
+
+.slide-exit {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.slide-exit-active {
+  opacity: 0;
+  transform: translateY(10px);
+  transition: opacity 200ms ease-in, transform 200ms ease-in;
+}
+
+/* Scale transitions for modals */
+.modal-enter {
+  opacity: 0;
+  transform: scale(0.95);
+}
+
+.modal-enter-active {
+  opacity: 1;
+  transform: scale(1);
+  transition: opacity 250ms ease-out, transform 250ms ease-out;
+}
+
+.modal-exit {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.modal-exit-active {
+  opacity: 0;
+  transform: scale(0.95);
+  transition: opacity 200ms ease-in, transform 200ms ease-in;
+}
+
+/* Sidebar collapse animation */
+.sidebar-transition {
+  transition: width var(--transition-normal) ease-in-out;
+}
+
+/* Theme transition */
+.theme-transition,
+.theme-transition * {
+  transition: background-color 400ms ease-in-out, border-color 400ms ease-in-out, color 400ms ease-in-out !important;
+}
+
+/* ============================================
+   Sidebar Resize Handle
+   ============================================ */
+
+.sidebar-resize-handle {
+  cursor: col-resize;
+  user-select: none;
+}
+
+.sidebar-resize-handle:hover,
+.sidebar-resize-handle:active {
+  background: rgba(56, 189, 248, 0.15);
+}
+
+/* ============================================
+   Upload Zone
+   ============================================ */
+
+.upload-zone-hover .upload-icon {
+  transform: scale(1.12) rotate(8deg);
+  transition: transform 0.2s ease;
+}
+
+/* ============================================
+   RAG Switch
+   ============================================ */
+
+.rag-switch {
+  width: 46px;
+  height: 24px;
+}
+
+.rag-switch .rag-switch-thumb {
+  width: 18px;
+  height: 18px;
+}
+
+/* ============================================
+   Status Indicator
+   ============================================ */
+
+.status-dot {
+  @apply w-2 h-2 rounded-full;
+}
+
+.status-dot-active {
+  @apply bg-primary-400 shadow-glow;
+}
+
+.status-dot-inactive {
+  @apply bg-slate-300 dark:bg-slate-600;
+}
+
+/* ============================================
+   Card Styles
+   ============================================ */
+
+.card {
+  @apply bg-white dark:bg-dark-surface rounded-lg border border-slate-200/60 dark:border-slate-700/60 shadow-soft;
+}
+
+.card-elevated {
+  @apply bg-white dark:bg-dark-elevated rounded-xl border border-slate-200/60 dark:border-slate-700/60 shadow-soft-lg;
+}
+
+/* ============================================
+   Hover States
+   ============================================ */
+
+.hover-lift {
+  @apply transition-all duration-150;
+}
+
+.hover-lift:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-soft-lg);
+}
+
+/* ============================================
+   Focus States
+   ============================================ */
+
+.focus-ring {
+  @apply focus:outline-none focus:ring-2 focus:ring-primary-400/50 focus:ring-offset-2 focus:ring-offset-white dark:focus:ring-offset-slate-900;
+}
+
+/* ============================================
+   Tailwind Animate-In Classes
+   ============================================ */
+
+@keyframes enter-from-bottom {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes enter-from-top {
+  0% {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fade-in {
+  0% { opacity: 0; }
+  100% { opacity: 1; }
+}
+
+@keyframes zoom-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+.animate-in {
+  animation-fill-mode: both;
+}
+
+.fade-in {
+  animation: fade-in var(--transition-normal) ease-out;
+}
+
+.slide-in-from-bottom-2 {
+  animation: enter-from-bottom var(--transition-slow) ease-out;
+}
+
+.slide-in-from-bottom-1 {
+  animation: enter-from-bottom var(--transition-normal) ease-out;
+}
+
+.slide-in-from-top-2 {
+  animation: enter-from-top var(--transition-slow) ease-out;
+}
+
+.zoom-in-95 {
+  animation: zoom-in var(--transition-normal) ease-out;
+}
+
+.duration-200 {
+  animation-duration: 200ms;
+}
+
+.duration-300 {
+  animation-duration: 300ms;
+}
+
+/* Shimmer loading effect */
+.shimmer {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.4) 50%,
+    transparent 100%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.5s infinite;
+}
+
+.dark .shimmer {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.1) 50%,
+    transparent 100%
+  );
+  background-size: 200% 100%;
+}
+
+/* Skeleton loading */
+.skeleton {
+  @apply bg-slate-200 dark:bg-slate-700 rounded;
+  position: relative;
+  overflow: hidden;
+}
+
+.skeleton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.4) 50%,
+    transparent 100%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.5s infinite;
+}
+
+.dark .skeleton::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.1) 50%,
+    transparent 100%
+  );
+  background-size: 200% 100%;
+}
+
+/* Pulse glow effect */
+@keyframes pulse-glow {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.4);
+  }
+  50% {
+    box-shadow: 0 0 0 8px rgba(56, 189, 248, 0);
+  }
+}
+
+.pulse-glow {
+  animation: pulse-glow 2s infinite;
+}
+
+/* Bounce subtle */
+@keyframes bounce-subtle {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3px); }
+}
+
+.hover-bounce:hover {
+  animation: bounce-subtle 0.5s ease;
+}
+
+/* Icon rotate on hover */
+.hover-rotate:hover svg {
+  transform: rotate(15deg);
+  transition: transform 0.2s ease;
+}
+
+/* Scale on active/pressed */
+.active-scale:active {
+  transform: scale(0.97);
+  transition: transform 0.1s ease;
+}
+
+/* ============================================
+   Reduced Motion
+   ============================================ */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .animate-pulse,
+  .animate-spin,
+  .shimmer,
+  .pulse-glow,
+  .hover-bounce:hover,
+  .thinking-bounce span {
+    animation: none !important;
+  }
+}

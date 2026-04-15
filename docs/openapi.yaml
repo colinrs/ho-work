@@ -1,0 +1,2599 @@
+openapi: 3.0.0
+info:
+  title: Desktop AI Agent — Internal API
+  version: "4.2.0"
+  description: |
+    REST + SSE API served by the Node.js Express sidecar on `http://127.0.0.1:3001`.
+    The frontend communicates exclusively over this interface; the backend is never
+    exposed to external networks.
+
+    ## Authentication
+    No token-based auth is required between the frontend and sidecar (localhost-only).
+    LLM API keys are supplied per-request inside the `config` body field of
+    `POST /api/chat/stream` and are **never stored in plaintext** — they are
+    encrypted with AES-256-GCM before being written to SQLite.
+
+    ## Error Format
+    All errors return a JSON body:
+    ```json
+    { "error": "human-readable message" }
+    ```
+
+servers:
+  - url: http://127.0.0.1:3001
+    description: Local sidecar (development & production)
+
+tags:
+  - name: Health
+  - name: Sessions
+  - name: Messages
+  - name: Chat
+  - name: Configs
+  - name: Settings
+  - name: Folders
+  - name: Drafts
+  - name: Search
+  - name: Knowledge
+  - name: Tools
+  - name: Executions
+  - name: Sandbox
+  - name: Memories
+  - name: Workflows
+  - name: Agents
+  - name: Triggers
+  - name: MCP
+  - name: Skills
+  - name: Subscription
+  - name: Data
+
+paths:
+
+  # ── Health ────────────────────────────────────────────────────────────────
+
+  /health:
+    get:
+      tags: [Health]
+      summary: Liveness check
+      operationId: healthCheck
+      responses:
+        "200":
+          description: Server is up
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    example: true
+
+  # ── Sessions ──────────────────────────────────────────────────────────────
+
+  /api/sessions:
+    get:
+      tags: [Sessions]
+      summary: List all sessions
+      operationId: listSessions
+      responses:
+        "200":
+          description: Array of sessions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Session"
+    post:
+      tags: [Sessions]
+      summary: Create a session
+      operationId: createSession
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title:
+                  type: string
+                configId:
+                  type: string
+                  nullable: true
+                folderId:
+                  type: string
+                  nullable: true
+      responses:
+        "200":
+          description: Created session
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Session"
+
+  /api/sessions/{id}:
+    patch:
+      tags: [Sessions]
+      summary: Update a session
+      operationId: updateSession
+      parameters:
+        - $ref: "#/components/parameters/id"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                configId:
+                  type: string
+                  nullable: true
+                folderId:
+                  type: string
+                  nullable: true
+                systemPrompt:
+                  type: string
+                  nullable: true
+                useRag:
+                  type: boolean
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      tags: [Sessions]
+      summary: Delete a session (cascades messages)
+      operationId: deleteSession
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/sessions/{id}/move:
+    post:
+      tags: [Sessions]
+      summary: Move session to a folder
+      operationId: moveSession
+      parameters:
+        - $ref: "#/components/parameters/id"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                folderId:
+                  type: string
+                  nullable: true
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  # ── Messages ──────────────────────────────────────────────────────────────
+
+  /api/messages/{sessionId}:
+    get:
+      tags: [Messages]
+      summary: Get messages for a session
+      operationId: getMessages
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Array of messages
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Message"
+
+  /api/messages:
+    post:
+      tags: [Messages]
+      summary: Persist a message
+      operationId: createMessage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sessionId, role, content]
+              properties:
+                sessionId:
+                  type: string
+                role:
+                  $ref: "#/components/schemas/MessageRole"
+                content:
+                  type: string
+                isError:
+                  type: boolean
+                  default: false
+      responses:
+        "200":
+          description: Created message
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+
+  # ── Chat ──────────────────────────────────────────────────────────────────
+
+  /api/chat/stream:
+    post:
+      tags: [Chat]
+      summary: Streaming chat completion (SSE)
+      operationId: streamChat
+      description: |
+        Starts an SSE stream. Supports RAG injection, tool-call loop,
+        skill persona, image attachments, and memory injection.
+
+        Special slash commands in the last user message:
+        - `/remember <text>` — stores a memory and ends the stream
+        - `/forget <text>` — removes the most-relevant memory and ends the stream
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatStreamRequest"
+      responses:
+        "200":
+          description: |
+            SSE stream. Events: `memory_used`, `chunk`, `tool_call`,
+            `tool_result`, `confirmation_required`, `rag_timeout`, `done`, `error`.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+
+  # ── Configs ───────────────────────────────────────────────────────────────
+
+  /api/configs:
+    get:
+      tags: [Configs]
+      summary: List model configurations
+      operationId: listConfigs
+      description: API keys are masked as `***` in responses.
+      responses:
+        "200":
+          description: Array of model configs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ModelConfig"
+    post:
+      tags: [Configs]
+      summary: Create a model configuration
+      operationId: createConfig
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ModelConfigInput"
+      responses:
+        "200":
+          description: Created config
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelConfig"
+
+  /api/configs/test:
+    post:
+      tags: [Configs]
+      summary: Test LLM endpoint connectivity
+      operationId: testConfig
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [apiKey, baseUrl, model]
+              properties:
+                apiKey:
+                  type: string
+                baseUrl:
+                  type: string
+                model:
+                  type: string
+      responses:
+        "200":
+          description: Test result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TestResult"
+
+  /api/configs/{id}:
+    patch:
+      tags: [Configs]
+      summary: Update a model configuration
+      operationId: updateConfig
+      parameters:
+        - $ref: "#/components/parameters/id"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ModelConfigInput"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+    delete:
+      tags: [Configs]
+      summary: Delete a model configuration
+      operationId: deleteConfig
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  # ── Settings ──────────────────────────────────────────────────────────────
+
+  /api/settings:
+    get:
+      tags: [Settings]
+      summary: Get all app settings
+      operationId: getAllSettings
+      responses:
+        "200":
+          description: Key-value map of all settings
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+
+  /api/settings/{key}:
+    get:
+      tags: [Settings]
+      summary: Get a single setting
+      operationId: getSetting
+      parameters:
+        - name: key
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Setting entry
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  key:
+                    type: string
+                  value:
+                    type: string
+    put:
+      tags: [Settings]
+      summary: Set a single setting
+      operationId: setSetting
+      parameters:
+        - name: key
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [value]
+              properties:
+                value:
+                  type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  # ── Folders ───────────────────────────────────────────────────────────────
+
+  /api/folders:
+    get:
+      tags: [Folders]
+      summary: List all folders
+      operationId: listFolders
+      responses:
+        "200":
+          description: Array of folders
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Folder"
+    post:
+      tags: [Folders]
+      summary: Create a folder
+      operationId: createFolder
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                parentId:
+                  type: string
+                  nullable: true
+                defaultConfigId:
+                  type: string
+                  nullable: true
+      responses:
+        "200":
+          description: Created folder
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Folder"
+
+  /api/folders/reorder:
+    put:
+      tags: [Folders]
+      summary: Batch-update folder sort order
+      operationId: reorderFolders
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [updates]
+              properties:
+                updates:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                      sortOrder:
+                        type: integer
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/folders/{id}:
+    patch:
+      tags: [Folders]
+      summary: Rename folder or set default system prompt
+      operationId: updateFolder
+      parameters:
+        - $ref: "#/components/parameters/id"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                defaultSystemPrompt:
+                  type: string
+                  nullable: true
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+    delete:
+      tags: [Folders]
+      summary: Delete a folder
+      operationId: deleteFolder
+      parameters:
+        - $ref: "#/components/parameters/id"
+        - name: deleteMode
+          in: query
+          schema:
+            type: string
+            enum: [cascade, ungroup]
+            default: ungroup
+          description: "`cascade` deletes sessions inside; `ungroup` moves them to root"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/folders/{id}/config:
+    patch:
+      tags: [Folders]
+      summary: Set default model config for a folder
+      operationId: setFolderConfig
+      parameters:
+        - $ref: "#/components/parameters/id"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                configId:
+                  type: string
+                  nullable: true
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/folders/{id}/apply-config:
+    post:
+      tags: [Folders]
+      summary: Propagate config to all sessions in folder
+      operationId: applyFolderConfig
+      parameters:
+        - $ref: "#/components/parameters/id"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [configId]
+              properties:
+                configId:
+                  type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  # ── Drafts ────────────────────────────────────────────────────────────────
+
+  /api/drafts/{sessionId}:
+    get:
+      tags: [Drafts]
+      summary: Get draft for a session
+      operationId: getDraft
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Draft or null
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Draft"
+    put:
+      tags: [Drafts]
+      summary: Save or update a draft
+      operationId: saveDraft
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content:
+                  type: string
+      responses:
+        "200":
+          description: Saved draft
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Draft"
+    delete:
+      tags: [Drafts]
+      summary: Delete a draft
+      operationId: deleteDraft
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  # ── Search ────────────────────────────────────────────────────────────────
+
+  /api/search:
+    get:
+      tags: [Search]
+      summary: Full-text search over sessions and messages
+      operationId: search
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Search results
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/SearchResult"
+
+  # ── Knowledge ─────────────────────────────────────────────────────────────
+
+  /api/knowledge/list:
+    get:
+      tags: [Knowledge]
+      summary: List indexed documents
+      operationId: listDocs
+      responses:
+        "200":
+          description: Array of knowledge docs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/KnowledgeDoc"
+
+  /api/knowledge/search:
+    get:
+      tags: [Knowledge]
+      summary: Search document metadata by filename
+      operationId: searchDocs
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Matching docs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/KnowledgeDoc"
+
+  /api/knowledge/upload:
+    post:
+      tags: [Knowledge]
+      summary: Upload a file for background indexing
+      operationId: uploadDoc
+      description: |
+        Supported: `.pdf`, `.docx`, `.txt`, `.md`, `.csv`, `.xlsx`. Max 50 MB.
+        Responds immediately with `202`; indexing runs in a background queue.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        "202":
+          description: Document accepted for indexing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeDoc"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "413":
+          $ref: "#/components/responses/FileTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMedia"
+
+  /api/knowledge/drag-drop:
+    post:
+      tags: [Knowledge]
+      summary: Batch-index files by absolute path
+      operationId: dragDropDocs
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [files]
+              properties:
+                files:
+                  type: array
+                  items:
+                    type: object
+                    required: [filePath, filename, fileSize]
+                    properties:
+                      filePath:
+                        type: string
+                      filename:
+                        type: string
+                      fileSize:
+                        type: integer
+      responses:
+        "202":
+          description: Accepted / rejected split
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accepted:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/KnowledgeDoc"
+                  rejected:
+                    type: array
+                    items:
+                      type: object
+
+  /api/knowledge/reindex-all:
+    post:
+      tags: [Knowledge]
+      summary: Re-index all documents (fire-and-forget)
+      operationId: reindexAll
+      responses:
+        "202":
+          description: Re-indexing started
+
+  /api/knowledge/{id}:
+    delete:
+      tags: [Knowledge]
+      summary: Delete a document and its vectors
+      operationId: deleteDoc
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+
+  /api/knowledge/{id}/reindex:
+    post:
+      tags: [Knowledge]
+      summary: Re-index a single document
+      operationId: reindexDoc
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "202":
+          description: Re-indexing started
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ── Tools ─────────────────────────────────────────────────────────────────
+
+  /api/tools:
+    get:
+      tags: [Tools]
+      summary: List all tools
+      operationId: listTools
+      responses:
+        "200":
+          description: Array of tools
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Tool"
+
+  /api/tools/available:
+    get:
+      tags: [Tools]
+      summary: List available tools (alias)
+      operationId: listAvailableTools
+      responses:
+        "200":
+          description: Array of tools
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Tool"
+
+  # ── Executions ────────────────────────────────────────────────────────────
+
+  /api/executions:
+    get:
+      tags: [Executions]
+      summary: List tool executions for a session
+      operationId: listExecutions
+      parameters:
+        - name: sessionId
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Array of executions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ToolExecution"
+
+  # ── Sandbox ───────────────────────────────────────────────────────────────
+
+  /api/sandbox/settings:
+    get:
+      tags: [Sandbox]
+      summary: Get sandbox permissions
+      operationId: getSandboxSettings
+      responses:
+        "200":
+          description: Sandbox permissions
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SandboxPermissions"
+    put:
+      tags: [Sandbox]
+      summary: Update sandbox permissions
+      operationId: updateSandboxSettings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SandboxPermissions"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  # ── Memories ──────────────────────────────────────────────────────────────
+
+  /api/memories:
+    get:
+      tags: [Memories]
+      summary: List long-term memories
+      operationId: listMemories
+      parameters:
+        - name: category
+          in: query
+          schema:
+            $ref: "#/components/schemas/MemoryCategory"
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 100
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+        - name: search
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Memory list with total count
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Memory"
+                  total:
+                    type: integer
+
+  /api/memories/stats:
+    get:
+      tags: [Memories]
+      summary: Memory statistics by category
+      operationId: getMemoryStats
+      responses:
+        "200":
+          description: Stats
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryStats"
+
+  /api/memories/purge:
+    post:
+      tags: [Memories]
+      summary: Bulk-delete memories
+      operationId: purgeMemories
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                before:
+                  type: integer
+                  description: Unix ms timestamp — delete memories older than this
+                category:
+                  $ref: "#/components/schemas/MemoryCategory"
+      responses:
+        "200":
+          description: Deletion count
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted:
+                    type: integer
+
+  /api/memories/{id}:
+    delete:
+      tags: [Memories]
+      summary: Delete a single memory
+      operationId: deleteMemory
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ── Workflows ─────────────────────────────────────────────────────────────
+
+  /api/workflows:
+    get:
+      tags: [Workflows]
+      summary: List workflows
+      operationId: listWorkflows
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: Workflow list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Workflow"
+    post:
+      tags: [Workflows]
+      summary: Create (and optionally run) a workflow
+      operationId: createWorkflow
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, graphJson]
+              properties:
+                name:
+                  type: string
+                graphJson:
+                  type: string
+                  description: JSON string with `nodes` and `edges` arrays
+                autoRun:
+                  type: boolean
+                  default: false
+      responses:
+        "201":
+          description: Created workflow
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Workflow"
+
+  /api/workflows/plan:
+    post:
+      tags: [Workflows]
+      summary: AI-powered workflow planning from natural language (SSE)
+      operationId: planWorkflow
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [goal]
+              properties:
+                goal:
+                  type: string
+                autoSave:
+                  type: boolean
+                  default: false
+      responses:
+        "200":
+          description: SSE stream with planner events
+          content:
+            text/event-stream:
+              schema:
+                type: string
+
+  /api/workflows/cancel-all:
+    post:
+      tags: [Workflows]
+      summary: Cancel all running/paused workflows
+      operationId: cancelAllWorkflows
+      responses:
+        "200":
+          description: Cancellation result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  cancelled:
+                    type: integer
+                  ids:
+                    type: array
+                    items:
+                      type: string
+
+  /api/workflows/notifications:
+    get:
+      tags: [Workflows]
+      summary: Desktop push notification stream (SSE)
+      operationId: workflowNotifications
+      responses:
+        "200":
+          description: SSE stream of notification events
+          content:
+            text/event-stream:
+              schema:
+                type: string
+
+  /api/workflows/templates/list:
+    get:
+      tags: [Workflows]
+      summary: List workflow templates
+      operationId: listWorkflowTemplates
+      responses:
+        "200":
+          description: Template list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+
+  /api/workflows/templates:
+    post:
+      tags: [Workflows]
+      summary: Create a workflow template
+      operationId: createWorkflowTemplate
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, graphJson]
+              properties:
+                name:
+                  type: string
+                description:
+                  type: string
+                graphJson:
+                  type: string
+                folderId:
+                  type: string
+                  nullable: true
+      responses:
+        "201":
+          description: Created template
+
+  /api/workflows/templates/{id}:
+    delete:
+      tags: [Workflows]
+      summary: Delete a workflow template
+      operationId: deleteWorkflowTemplate
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+
+  /api/workflows/{id}:
+    get:
+      tags: [Workflows]
+      summary: Get a workflow with logs
+      operationId: getWorkflow
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "200":
+          description: Workflow with logs
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Workflow"
+                  - type: object
+                    properties:
+                      logs:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/WorkflowLog"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      tags: [Workflows]
+      summary: Delete a workflow
+      operationId: deleteWorkflow
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+
+  /api/workflows/{id}/control:
+    patch:
+      tags: [Workflows]
+      summary: Control workflow execution
+      operationId: controlWorkflow
+      parameters:
+        - $ref: "#/components/parameters/id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [run, pause, resume, cancel, skip, retry]
+                nodeId:
+                  type: string
+                  description: Required for `skip` and `retry` actions
+      responses:
+        "200":
+          description: Control applied
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  action:
+                    type: string
+                  workflowId:
+                    type: string
+
+  /api/workflows/{id}/events:
+    get:
+      tags: [Workflows]
+      summary: Real-time workflow event stream (SSE)
+      operationId: workflowEvents
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "200":
+          description: SSE event stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+
+  # ── Agents ────────────────────────────────────────────────────────────────
+
+  /api/agents:
+    get:
+      tags: [Agents]
+      summary: List all agents
+      operationId: listAgents
+      responses:
+        "200":
+          description: Array of agents
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Agent"
+    post:
+      tags: [Agents]
+      summary: Create a user-defined agent
+      operationId: createAgent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, personaPrompt]
+              properties:
+                name:
+                  type: string
+                personaPrompt:
+                  type: string
+                tools:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        "201":
+          description: Created agent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Agent"
+
+  /api/agents/{id}:
+    patch:
+      tags: [Agents]
+      summary: Update an agent
+      operationId: updateAgent
+      parameters:
+        - $ref: "#/components/parameters/id"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                personaPrompt:
+                  type: string
+                tools:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        "200":
+          description: Updated agent
+    delete:
+      tags: [Agents]
+      summary: Delete a user-defined agent
+      operationId: deleteAgent
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  # ── Triggers ──────────────────────────────────────────────────────────────
+
+  /api/triggers:
+    get:
+      tags: [Triggers]
+      summary: List all triggers
+      operationId: listTriggers
+      responses:
+        "200":
+          description: Trigger list with active status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Trigger"
+    post:
+      tags: [Triggers]
+      summary: Create a trigger
+      operationId: createTrigger
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TriggerInput"
+      responses:
+        "201":
+          description: Created trigger
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Trigger"
+
+  /api/triggers/missed:
+    get:
+      tags: [Triggers]
+      summary: Get triggers that fired while app was offline
+      operationId: getMissedTriggers
+      responses:
+        "200":
+          description: Missed triggers
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+
+  /api/triggers/parse-cron:
+    post:
+      tags: [Triggers]
+      summary: Convert natural language to cron expression
+      operationId: parseCron
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [input]
+              properties:
+                input:
+                  type: string
+                  example: "every weekday at 9am"
+      responses:
+        "200":
+          description: Parsed cron
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  expression:
+                    type: string
+                    example: "0 9 * * 1-5"
+                  description:
+                    type: string
+
+  /api/triggers/{id}:
+    get:
+      tags: [Triggers]
+      summary: Get a trigger
+      operationId: getTrigger
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "200":
+          description: Trigger with active status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Trigger"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags: [Triggers]
+      summary: Update a trigger
+      operationId: updateTrigger
+      parameters:
+        - $ref: "#/components/parameters/id"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TriggerInput"
+      responses:
+        "200":
+          description: Updated trigger
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Trigger"
+    delete:
+      tags: [Triggers]
+      summary: Delete a trigger
+      operationId: deleteTrigger
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+
+  /api/triggers/{id}/test:
+    post:
+      tags: [Triggers]
+      summary: Fire a trigger immediately
+      operationId: testTrigger
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "200":
+          description: Trigger fired
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  message:
+                    type: string
+
+  # ── MCP ───────────────────────────────────────────────────────────────────
+
+  /api/mcp:
+    get:
+      tags: [MCP]
+      summary: List MCP server configurations
+      operationId: listMcpServers
+      responses:
+        "200":
+          description: MCP server list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/McpServer"
+    post:
+      tags: [MCP]
+      summary: Register an MCP server
+      operationId: createMcpServer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/McpServerInput"
+      responses:
+        "201":
+          description: Created server with security scan
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  server:
+                    $ref: "#/components/schemas/McpServer"
+                  scan:
+                    $ref: "#/components/schemas/SecurityScan"
+
+  /api/mcp/import:
+    post:
+      tags: [MCP]
+      summary: Import MCP server from .mcp file
+      operationId: importMcpServer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [filePath]
+              properties:
+                filePath:
+                  type: string
+      responses:
+        "201":
+          description: Imported server with security scan
+
+  /api/mcp/{id}:
+    patch:
+      tags: [MCP]
+      summary: Update MCP server (auto start/stop on enabled toggle)
+      operationId: updateMcpServer
+      parameters:
+        - $ref: "#/components/parameters/id"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/McpServerInput"
+      responses:
+        "200":
+          description: Updated server
+    delete:
+      tags: [MCP]
+      summary: Stop and delete an MCP server
+      operationId: deleteMcpServer
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+
+  /api/mcp/{id}/start:
+    post:
+      tags: [MCP]
+      summary: Start an MCP server process
+      operationId: startMcpServer
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "200":
+          description: Updated server object
+
+  /api/mcp/{id}/stop:
+    post:
+      tags: [MCP]
+      summary: Stop an MCP server process
+      operationId: stopMcpServer
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "200":
+          description: Updated server object
+
+  # ── Skills ────────────────────────────────────────────────────────────────
+
+  /api/skills:
+    get:
+      tags: [Skills]
+      summary: List skills
+      operationId: listSkills
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+          description: Filter by name/description/tags
+      responses:
+        "200":
+          description: Skill list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Skill"
+    post:
+      tags: [Skills]
+      summary: Create a user-defined skill
+      operationId: createSkill
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SkillInput"
+      responses:
+        "201":
+          description: Created skill
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Skill"
+
+  /api/skills/import:
+    post:
+      tags: [Skills]
+      summary: Import skill from URL or file path
+      operationId: importSkill
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source]
+              properties:
+                source:
+                  type: string
+      responses:
+        "201":
+          description: Imported skill
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Skill"
+
+  /api/skills/save-from-session:
+    post:
+      tags: [Skills]
+      summary: Save a skill from current session context
+      operationId: saveSkillFromSession
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sessionId, name]
+              properties:
+                sessionId:
+                  type: string
+                name:
+                  type: string
+                description:
+                  type: string
+                triggerCommand:
+                  type: string
+                personaPrompt:
+                  type: string
+                tools:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        "201":
+          description: Created skill
+
+  /api/skills/{id}:
+    get:
+      tags: [Skills]
+      summary: Get a skill
+      operationId: getSkill
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "200":
+          description: Skill
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Skill"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags: [Skills]
+      summary: Update a skill
+      operationId: updateSkill
+      parameters:
+        - $ref: "#/components/parameters/id"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SkillInput"
+      responses:
+        "200":
+          description: Updated skill
+    delete:
+      tags: [Skills]
+      summary: Delete a user-defined skill
+      operationId: deleteSkill
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+
+  /api/skills/{id}/invoke:
+    post:
+      tags: [Skills]
+      summary: Invoke a skill (SSE)
+      operationId: invokeSkill
+      parameters:
+        - $ref: "#/components/parameters/id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [config]
+              properties:
+                params:
+                  type: string
+                sessionId:
+                  type: string
+                config:
+                  $ref: "#/components/schemas/ChatConfig"
+                messages:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/ChatMessage"
+      responses:
+        "200":
+          description: SSE stream (same events as /api/chat/stream)
+          content:
+            text/event-stream:
+              schema:
+                type: string
+
+  /api/skills/{id}/export:
+    post:
+      tags: [Skills]
+      summary: Export a skill to disk
+      operationId: exportSkill
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "200":
+          description: File path of exported skill
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  filePath:
+                    type: string
+
+  # ── Subscription ──────────────────────────────────────────────────────────
+
+  /api/subscription:
+    get:
+      tags: [Subscription]
+      summary: Get subscription tier and usage
+      operationId: getSubscription
+      responses:
+        "200":
+          description: Subscription info
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubscriptionInfo"
+
+  # ── Data ──────────────────────────────────────────────────────────────────
+
+  /api/data/export:
+    get:
+      tags: [Data]
+      summary: Export all sessions and messages
+      operationId: exportData
+      responses:
+        "200":
+          description: Export archive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExportData"
+
+  /api/data/import:
+    post:
+      tags: [Data]
+      summary: Import sessions and messages
+      operationId: importData
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExportData"
+      responses:
+        "200":
+          description: Import result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  imported:
+                    type: object
+                    properties:
+                      sessions:
+                        type: integer
+                      messages:
+                        type: integer
+
+# ── Components ────────────────────────────────────────────────────────────────
+
+components:
+
+  parameters:
+    id:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+
+  responses:
+    Ok:
+      description: Success
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              ok:
+                type: boolean
+                example: true
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    BadRequest:
+      description: Bad request
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    FileTooLarge:
+      description: File exceeds 50 MB limit
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    UnsupportedMedia:
+      description: Unsupported file type
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+
+    # ── Domain types ──────────────────────────────────────────────────────
+
+    Session:
+      type: object
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        configId:
+          type: string
+          nullable: true
+        folderId:
+          type: string
+          nullable: true
+        useRag:
+          type: boolean
+        systemPrompt:
+          type: string
+          nullable: true
+        createdAt:
+          type: integer
+          description: Unix milliseconds
+        updatedAt:
+          type: integer
+
+    MessageRole:
+      type: string
+      enum: [user, assistant, system]
+
+    Message:
+      type: object
+      properties:
+        id:
+          type: string
+        sessionId:
+          type: string
+        role:
+          $ref: "#/components/schemas/MessageRole"
+        content:
+          type: string
+        createdAt:
+          type: integer
+        isError:
+          type: boolean
+        attachments:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              type:
+                type: string
+                enum: [image, text]
+
+    ChatConfig:
+      type: object
+      required: [apiKey, baseUrl, model]
+      properties:
+        apiKey:
+          type: string
+        baseUrl:
+          type: string
+        model:
+          type: string
+        maxTokens:
+          type: integer
+          default: 2048
+        temperature:
+          type: number
+          default: 0.7
+
+    ChatMessage:
+      type: object
+      required: [role, content]
+      properties:
+        role:
+          $ref: "#/components/schemas/MessageRole"
+        content:
+          type: string
+
+    ChatStreamRequest:
+      type: object
+      required: [messages, config]
+      properties:
+        messages:
+          type: array
+          items:
+            $ref: "#/components/schemas/ChatMessage"
+        config:
+          $ref: "#/components/schemas/ChatConfig"
+        sessionId:
+          type: string
+        useRag:
+          type: boolean
+          default: false
+        useTools:
+          type: boolean
+          default: false
+        skillId:
+          type: string
+          nullable: true
+        workDir:
+          type: string
+          nullable: true
+        attachments:
+          type: array
+          items:
+            type: object
+            required: [name, type, content]
+            properties:
+              name:
+                type: string
+              type:
+                type: string
+                enum: [image, text]
+              content:
+                type: string
+                description: base64 data URL for images; raw text for text files
+
+    ModelConfig:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        apiKey:
+          type: string
+          description: Masked as `***` in list/get responses
+        baseUrl:
+          type: string
+        model:
+          type: string
+        maxTokens:
+          type: integer
+        temperature:
+          type: number
+        isDefault:
+          type: boolean
+        createdAt:
+          type: integer
+        updatedAt:
+          type: integer
+
+    ModelConfigInput:
+      type: object
+      required: [name, apiKey, baseUrl, model]
+      properties:
+        name:
+          type: string
+        apiKey:
+          type: string
+        baseUrl:
+          type: string
+        model:
+          type: string
+        maxTokens:
+          type: integer
+          default: 2048
+        temperature:
+          type: number
+          default: 0.7
+        isDefault:
+          type: boolean
+          default: false
+
+    TestResult:
+      type: object
+      properties:
+        success:
+          type: boolean
+        latency:
+          type: integer
+          description: Milliseconds
+          nullable: true
+        error:
+          type: string
+          nullable: true
+
+    Folder:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        parentId:
+          type: string
+          nullable: true
+        icon:
+          type: string
+          nullable: true
+        defaultConfigId:
+          type: string
+          nullable: true
+        defaultSystemPrompt:
+          type: string
+          nullable: true
+        sortOrder:
+          type: integer
+          nullable: true
+        createdAt:
+          type: integer
+        updatedAt:
+          type: integer
+
+    Draft:
+      type: object
+      properties:
+        sessionId:
+          type: string
+        content:
+          type: string
+        updatedAt:
+          type: integer
+
+    SearchResult:
+      type: object
+      properties:
+        sessionId:
+          type: string
+        sessionTitle:
+          type: string
+        messageId:
+          type: string
+          nullable: true
+        messagePreview:
+          type: string
+          nullable: true
+        messageCreatedAt:
+          type: integer
+          nullable: true
+        folderName:
+          type: string
+          nullable: true
+        matchType:
+          type: string
+          enum: [title, message]
+
+    KnowledgeDocStatus:
+      type: string
+      enum: [pending, indexing, indexed, failed, deleted]
+
+    KnowledgeDoc:
+      type: object
+      properties:
+        id:
+          type: string
+        filename:
+          type: string
+        filePath:
+          type: string
+        fileSize:
+          type: integer
+        mimeType:
+          type: string
+        chunkCount:
+          type: integer
+        status:
+          $ref: "#/components/schemas/KnowledgeDocStatus"
+        errorMessage:
+          type: string
+          nullable: true
+        embeddingModel:
+          type: string
+        createdAt:
+          type: integer
+        updatedAt:
+          type: integer
+        lastUsedAt:
+          type: integer
+          nullable: true
+
+    ToolSensitivity:
+      type: string
+      enum: [read, write, execute]
+
+    Tool:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        schemaJson:
+          type: string
+        isBuiltin:
+          type: boolean
+        sensitivity:
+          $ref: "#/components/schemas/ToolSensitivity"
+        createdAt:
+          type: integer
+
+    ExecutionStatus:
+      type: string
+      enum: [pending, confirmed, running, success, failed, aborted]
+
+    ToolExecution:
+      type: object
+      properties:
+        id:
+          type: string
+        sessionId:
+          type: string
+        toolName:
+          type: string
+        parametersJson:
+          type: string
+        resultStatus:
+          $ref: "#/components/schemas/ExecutionStatus"
+        errorMessage:
+          type: string
+          nullable: true
+        durationMs:
+          type: integer
+          nullable: true
+        createdAt:
+          type: integer
+
+    SandboxPermissions:
+      type: object
+      properties:
+        filePermissions:
+          type: array
+          items:
+            type: string
+        domainPermissions:
+          type: array
+          items:
+            type: string
+        appPermissions:
+          type: array
+          items:
+            type: string
+
+    MemoryCategory:
+      type: string
+      enum: [preference, fact, habit, task_pattern]
+
+    Memory:
+      type: object
+      properties:
+        id:
+          type: string
+        content:
+          type: string
+        category:
+          $ref: "#/components/schemas/MemoryCategory"
+        sourceSessionId:
+          type: string
+          nullable: true
+        createdAt:
+          type: integer
+        lastAccessedAt:
+          type: integer
+
+    MemoryStats:
+      type: object
+      properties:
+        total:
+          type: integer
+        byCategory:
+          type: object
+          additionalProperties:
+            type: integer
+        maxItems:
+          type: integer
+
+    WorkflowStatus:
+      type: string
+      enum: [idle, running, paused, completed, failed, cancelled]
+
+    WorkflowLog:
+      type: object
+      properties:
+        id:
+          type: string
+        workflowId:
+          type: string
+        nodeId:
+          type: string
+        status:
+          type: string
+          enum: [running, completed, failed, skipped]
+        inputJson:
+          type: string
+          nullable: true
+        outputJson:
+          type: string
+          nullable: true
+        errorMessage:
+          type: string
+          nullable: true
+        startedAt:
+          type: integer
+        completedAt:
+          type: integer
+          nullable: true
+
+    Workflow:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        graphJson:
+          type: string
+        status:
+          $ref: "#/components/schemas/WorkflowStatus"
+        checkpointJson:
+          type: string
+          nullable: true
+        createdAt:
+          type: integer
+        updatedAt:
+          type: integer
+
+    Agent:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        personaPrompt:
+          type: string
+        tools:
+          type: array
+          items:
+            type: string
+        isBuiltin:
+          type: boolean
+        createdAt:
+          type: integer
+        updatedAt:
+          type: integer
+
+    TriggerType:
+      type: string
+      enum: [cron, file_event]
+
+    Trigger:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        type:
+          $ref: "#/components/schemas/TriggerType"
+        config:
+          type: object
+          description: |
+            Cron: `{ "expression": "0 8 * * *" }`.
+            File event: `{ "path": "/watch/dir", "event": "add|change|unlink" }`.
+        workflowTemplateId:
+          type: string
+          nullable: true
+        enabled:
+          type: boolean
+        isActive:
+          type: boolean
+        lastRunAt:
+          type: integer
+          nullable: true
+        nextRunAt:
+          type: integer
+          nullable: true
+        createdAt:
+          type: integer
+        updatedAt:
+          type: integer
+
+    TriggerInput:
+      type: object
+      required: [name, type, config]
+      properties:
+        name:
+          type: string
+        type:
+          $ref: "#/components/schemas/TriggerType"
+        config:
+          type: object
+        workflowTemplateId:
+          type: string
+          nullable: true
+        enabled:
+          type: boolean
+          default: true
+
+    McpStatus:
+      type: string
+      enum: [stopped, starting, running, error]
+
+    McpServer:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        type:
+          type: string
+          enum: [stdio, http]
+        command:
+          type: string
+        args:
+          type: array
+          items:
+            type: string
+        env:
+          type: object
+          additionalProperties:
+            type: string
+        url:
+          type: string
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+        enabled:
+          type: boolean
+        status:
+          $ref: "#/components/schemas/McpStatus"
+        errorMsg:
+          type: string
+          nullable: true
+        discoveredTools:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              description:
+                type: string
+              inputSchema:
+                type: object
+        createdAt:
+          type: integer
+        updatedAt:
+          type: integer
+
+    McpServerInput:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+        type:
+          type: string
+          enum: [stdio, http]
+          default: stdio
+        command:
+          type: string
+          description: Required when type = stdio
+        args:
+          type: array
+          items:
+            type: string
+        env:
+          type: object
+          additionalProperties:
+            type: string
+        url:
+          type: string
+          description: Required when type = http
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+        enabled:
+          type: boolean
+
+    SecurityScan:
+      type: object
+      properties:
+        dangerous:
+          type: boolean
+        warnings:
+          type: array
+          items:
+            type: string
+
+    Skill:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+          nullable: true
+        triggerCommand:
+          type: string
+          nullable: true
+        personaPrompt:
+          type: string
+          nullable: true
+        tools:
+          type: array
+          items:
+            type: string
+        defaultParams:
+          type: object
+        source:
+          type: string
+          enum: [user, imported, builtin]
+        filePath:
+          type: string
+          nullable: true
+        category:
+          type: string
+          nullable: true
+        tags:
+          type: array
+          items:
+            type: string
+        exampleInputs:
+          type: array
+          items:
+            type: string
+        createdAt:
+          type: integer
+        updatedAt:
+          type: integer
+
+    SkillInput:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+          nullable: true
+        triggerCommand:
+          type: string
+          nullable: true
+        personaPrompt:
+          type: string
+          nullable: true
+        tools:
+          type: array
+          items:
+            type: string
+        defaultParams:
+          type: object
+        category:
+          type: string
+          nullable: true
+        tags:
+          type: array
+          items:
+            type: string
+        exampleInputs:
+          type: array
+          items:
+            type: string
+
+    SubscriptionInfo:
+      type: object
+      properties:
+        level:
+          type: string
+          enum: [free, pro]
+        trialEnd:
+          type: integer
+          nullable: true
+        dailyCount:
+          type: integer
+        dailyLimit:
+          type: integer
+
+    ExportData:
+      type: object
+      properties:
+        version:
+          type: string
+        exportedAt:
+          type: integer
+        sessions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Session"
+        messages:
+          type: array
+          items:
+            $ref: "#/components/schemas/Message"
